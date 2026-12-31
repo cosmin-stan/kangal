@@ -14,6 +14,7 @@ record does not show that the module found no evidence.
 |---|---|
 | `termination` | `completed`: the module ran to its end. A completed run can still be partial. `cancelled`: the run stopped before the module ended. `failed`: the module returned an error. That error is in `source_errors`. |
 | `partial` | `true` when some evidence is missing. Kangal sets it from the other fields. |
+| `window_start_time` | The start of the [time window](../guide/modules-and-groups.md#collect-a-recent-period) of the module, in RFC 3339 format. The evidence from before this time is not complete. Present only when the module has a time window. |
 | `records_emitted` | The number of records before the status record. |
 | `evidence_partial_emitted` | The number of records with `evidence_partial: true`. |
 | `source_errors` | A map from each failed source to its error text, as `<stage>: <error>`. The key is usually a path, a tool name, a provider name or `home_discovery`. A module can also use another source name, for example `enrichment_services`. A module error with no source goes under the last source of the module, or under the module name. Present only when a source failed. |
@@ -44,6 +45,7 @@ filesystem walker and Unified Log key sets have no suffix.
 - An `_errors` or `_skipped` counter is above 0.
 - An issue loses evidence.
 - A record has `evidence_partial: true`.
+- The module has a time window (`window_start_time`).
 
 These items do not set `partial`:
 
@@ -156,7 +158,8 @@ files.
 These modules write each protected path as one `excluded_entry` record and
 count it one time. The counters are present also when they are 0. The walker
 does not enter a protected directory. The filesystem timeline also keeps the
-entry record of the directory with its metadata.
+entry record of the directory with its metadata, unless a time window leaves
+out that record.
 
 The `excluded_entry` record has these fields:
 
@@ -190,6 +193,7 @@ failed phase goes to `source_errors["unified_log"]`, for example
 | Key | Meaning |
 |---|---|
 | `query_scope` | The query interests, separated by commas. |
+| `query_start` | The start time of the query, in RFC 3339 format, only when the query has one. See [Unified Log provider](coverage.md#unified-log-provider). |
 | `query_end` | The end time of the query, in RFC 3339 format. |
 | `invocation` | The `log` command that the provider ran. |
 | `source_lines_read` | The lines that the provider read. |

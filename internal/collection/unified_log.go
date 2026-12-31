@@ -128,7 +128,12 @@ type UnifiedLogQuery struct {
 	// Scopes lists the interests served by this source in interest order: only
 	// All for a broad source, one focused interest, or several for a combined
 	// source.
-	Scopes     []UnifiedLogInterest
+	Scopes []UnifiedLogInterest
+	// Start is the start boundary of the command, or the zero time when the
+	// command reads from the oldest retained entry. It is zero when the
+	// collection has a time window but a consumer without a window shares the
+	// source. A consumer with a window must always filter entries itself.
+	Start      time.Time
 	End        time.Time
 	Invocation string
 }

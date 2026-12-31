@@ -1484,3 +1484,41 @@ func TestPartialReasonsSourceErrorPathKey(t *testing.T) {
 		t.Errorf("PartialReasons =\n%#v\nwant\n%#v", got, want)
 	}
 }
+
+// A window sets partial without any counter, because a source that applies the
+// window itself does not report what it left out.
+func TestStatusWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		since time.Time
+	}{
+		{name: "no window"},
+		{name: "window", since: time.Date(2026, 12, 24, 9, 0, 0, 0, time.FixedZone("offset", 60*60))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var recs []types.Record
+			st := collection.NewStatus(collection.StatusEnvelope{Module: "m", Category: "c"}, func(r types.Record) error {
+				recs = append(recs, r)
+				return nil
+			})
+			st.SetWindow(tc.since)
+			if err := st.Finish(t.Context(), nil); err != nil {
+				t.Fatal(err)
+			}
+			data := recs[0].Data
+			reasons := collection.PartialReasons(data)
+			if tc.since.IsZero() {
+				if _, present := data[collection.WindowStartKey]; present || data["partial"] != false || len(reasons) != 0 {
+					t.Errorf("status = %#v, reasons = %v, want no window and not partial", data, reasons)
+				}
+				return
+			}
+			if data[collection.WindowStartKey] != "2026-12-24T08:00:00Z" || data["partial"] != true || data["termination"] != collection.TerminationCompleted {
+				t.Errorf("status = %#v, want the UTC window start on a completed, partial status", data)
+			}
+			if len(reasons) != 1 || reasons[0].Source != collection.WindowStartKey || reasons[0].Cause != collection.CauseOther || !strings.HasPrefix(reasons[0].Text, "2026-12-24T08:00:00Z") {
+				t.Errorf("reasons = %#v, want one window reason with the start", reasons)
+			}
+		})
+	}
+}

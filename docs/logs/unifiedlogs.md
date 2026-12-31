@@ -4,7 +4,7 @@
 **Evidence type**: Unified Logging System (`.tracev3` via `/usr/bin/log`)<br>
 **Default paths**: `/var/db/diagnostics` (with format/string data in `/var/db/uuidtext`)<br>
 **Source code**: `internal/modules/logs/unifiedlogs.go`<br>
-**Last updated**: 2026-11-27
+**Last updated**: 2026-12-31
 
 !!! warning "Large output"
     `fsevents`, `unifiedlogs` and `filesystem_timeline` can write tens of GB.
@@ -22,6 +22,8 @@ The Unified Logging System keeps messages selected by applications and macOS. It
 Kangal reads retained entries through `log show` and keeps every decoded source field. A shared query can also supply Connected Devices. The query ends at the first whole second at or after the collection snapshot; this can include less than one second after the snapshot.
 
 Kangal reads each source line whole, with no size limit. The query has no provider-specific timeout. A slow consumer can delay it; source and output failures can prevent full delivery.
+
+With a [time window](../guide/modules-and-groups.md#collect-a-recent-period) (`--since`), the module writes only the entries with a `timestamp` at or after the start. It keeps each malformed line and each entry without a usable timestamp, because their time is not known. When no other selected module uses the Unified Log, the query also has a start boundary (`query_start`). `log` then does not return the older entries, so no counter gives their number.
 
 ## Record kinds
 
@@ -49,12 +51,14 @@ The last record of the run uses the standard fields of the [status record](../ou
 - `malformed_emitted`: malformed source lines that Kangal kept in full. Each one has a `log_entry` record with `raw_line`, `raw_line_b64` and `parse_error`. No evidence is missing, so this count does not set `partial`.
 - `timestamp_unparsed_count`: decoded entries without a usable timestamp. The original value stays in `data.timestamp`, so this count does not set `partial`.
 - `trailers_emitted`: `stream_trailer` records written.
+- `entries_before_window_skipped`: decoded entries that the time window left out. This count does not include the older entries that `log` did not return because of `query_start`. Zero without a time window.
 - `note`: a sentence that tells you what to do when the run collected zero entries because the stream or the log store was not available.
 
 The status record also has the shared Unified Log key set:
 
-- `invocation`: a human-readable flattened form of the shared `log` command, including its effective fixed `--end` boundary. Arguments that contain spaces are not shell quoted, so this field is not a replayable command line.
+- `invocation`: a human-readable flattened form of the shared `log` command, including its effective fixed `--end` boundary and, when the query has one, its `--start` boundary. Arguments that contain spaces are not shell quoted, so this field is not a replayable command line.
 - `query_scope`: the planned source scope, `all`.
+- `query_start`: the UTC whole-second start boundary, at or before the start of the time window. It identifies the same instant as `--start` in `invocation`. It is absent without a time window, and when Connected Devices or Sudo History uses the same query.
 - `query_end`: the UTC whole-second query boundary. It identifies the same instant as `--end` in `invocation`.
 - `source_lines_read`, `source_entries`, `source_malformed`, `source_trailers`: source items, decoded entries, malformed items, and trailer objects from the one command. For this full-log route, each source counter usually equals its routed counter.
 - `routed_lines`, `routed_entries`, `routed_malformed`, `routed_trailers`: the same counts for the items offered to this module.
@@ -65,7 +69,7 @@ The status record also has the shared Unified Log key set:
 - `backpressure_duration_ms`: the time that the provider waited for capacity, in milliseconds.
 - `stderr`: the full command stderr, without leading and trailing white space. A permission error can show here.
 
-A failed stream phase goes to `source_errors["unified_log"]` as `<phase>: <error>` (`acquire`, `prepare`, `start`, `read`, `wait`, or `consume`). When the parsed entry count differs from `source_reported_count`, `source_issues` has an entry of kind `count_mismatch`; entries can be lost or counted twice. A trailer count that is not an integer becomes an entry of kind `reported_count_unparsed` with the raw value and type.
+A failed stream phase goes to `source_errors["unified_log"]` as `<phase>: <error>` (`acquire`, `prepare`, `start`, `read`, `wait`, or `consume`). When the parsed entry count differs from `source_reported_count`, `source_issues` has an entry of kind `count_mismatch`; entries can be lost or counted twice. The parsed entry count includes the entries that the time window left out. A trailer count that is not an integer becomes an entry of kind `reported_count_unparsed` with the raw value and type.
 
 ## Data formatting
 

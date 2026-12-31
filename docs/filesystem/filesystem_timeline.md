@@ -4,7 +4,7 @@
 **Evidence type**: Live Darwin filesystem metadata enumeration<br>
 **Default paths**: Startup-disk namespace rooted at `/`<br>
 **Source code**: `internal/modules/filesystem/filesystem_timeline.go`<br>
-**Last updated**: 2026-11-25
+**Last updated**: 2026-12-31
 
 !!! warning "Large output"
     `fsevents`, `unifiedlogs` and `filesystem_timeline` can write tens of GB.
@@ -95,6 +95,18 @@ symlink.[^getattrlist] The query runs only for selected roots, not for every ent
 mount. If it fails, the provider emits a timeline coverage error and omits that
 partition from the timeline route; other modules retain their existing scope.
 
+### Time window
+
+A [time window](../guide/modules-and-groups.md#collect-a-recent-period)
+(`--since`) does not change the scope of the walk. The module leaves out an
+entry only when its modification, change and birth times are all before the
+start. It keeps an entry when one of these times is not available, or when the
+observation of the entry has an error. The access time has no effect.
+
+Each coverage failure and each directory that macOS protects still gets its
+record. With a time window, a path without an entry record can still be on the
+disk.
+
 ## Collection and record flow
 
 The provider uses four directory readers, each with a reused 64 KiB buffer.
@@ -142,7 +154,7 @@ One source failure that reduced coverage or made an observation partial. It can 
 
 ### `excluded_entry`
 
-One directory that macOS protects: a data vault, or a directory that root with Full Disk Access cannot open. Kangal cannot read its content on a live system. The `filesystem_entry` record of the directory is also in the output. The record has `path`, `reason`, `read_error`, `uf_datavault` and, when the walker observed the entry, `filesystem_observation`. `read_error` is the error of the open or the `fstat` of the directory. `uf_datavault_error` is present when the walker did not observe the file flags. It does not set `partial`. See [Paths that macOS protects](../output/status-record.md#paths-that-macos-protects).
+One directory that macOS protects: a data vault, or a directory that root with Full Disk Access cannot open. Kangal cannot read its content on a live system. The `filesystem_entry` record of the directory is also in the output, unless the time window leaves it out. The record has `path`, `reason`, `read_error`, `uf_datavault` and, when the walker observed the entry, `filesystem_observation`. `read_error` is the error of the open or the `fstat` of the directory. `uf_datavault_error` is present when the walker did not observe the file flags. It does not set `partial`. See [Paths that macOS protects](../output/status-record.md#paths-that-macos-protects).
 
 ### `collection_error`
 
@@ -156,6 +168,7 @@ This module adds:
 
 - The shared walker fields: `source_roots`, `source_entries`, `source_directories`, `routed_candidates`, `pruned_directories`, `symlinks_excluded`, `mount_boundaries_not_descended`, `firmlink_duplicates_not_descended`, `queue_capacity`, `backpressure_events` and `backpressure_duration_ms`. The source counters describe the one shared walk. The route counters describe this module.
 - `entries_emitted`: `filesystem_entry` records written.
+- `entries_before_window_skipped`: entries that the time window left out. Zero without a time window.
 - `coverage_errors`: `coverage_error` records written. Expected symlink non-traversal, paths that macOS protects and `firmlink_not_present` issues are not in this count.
 - `data_vaults_excluded`: `excluded_entry` records for data vaults. Each path counts one time.
 - `protected_by_macos_excluded`: `excluded_entry` records for other directories that macOS protects. Each path counts one time.

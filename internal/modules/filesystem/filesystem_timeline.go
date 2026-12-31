@@ -54,6 +54,7 @@ type timelineStats struct {
 	getattrlistbulkFstatat int
 	objectTypeUnavailable  int
 	eventTimeFallback      int
+	beforeWindow           int
 }
 
 // Stream emits each observation and coverage failure as it arrives. It does
@@ -75,6 +76,8 @@ func (m module) Stream(
 		Hostname:     snapshot.Hostname(),
 		CollectionID: snapshot.CollectionID(),
 	}, emit)
+	since := snapshot.Since()
+	st.SetWindow(since)
 	stats := &timelineStats{}
 	if ctx.Err() != nil {
 		return finishTimeline(ctx, st, stats, nil)
@@ -90,6 +93,10 @@ func (m module) Stream(
 		Candidate: func(candidate collection.FilesystemCandidate) error {
 			if err := context.Cause(ctx); err != nil {
 				return err
+			}
+			if timelineBeforeWindow(candidate, since) {
+				stats.beforeWindow++
+				return nil
 			}
 			record, eventTimeFallback := timelineEntryRecord(snapshot, candidate)
 			if err := st.Emit(record); err != nil {
@@ -125,7 +132,8 @@ func (m module) Stream(
 			return nil
 		},
 		// A path that the walker excluded by design, for example a
-		// directory that macOS protects. Its entry record is already out.
+		// directory that macOS protects. Its entry record is already out,
+		// unless the time window left it out.
 		Exclusion: func(exclusion collection.Exclusion) error {
 			if err := context.Cause(ctx); err != nil {
 				return err
@@ -177,6 +185,7 @@ func (m module) Stream(
 		Int("getattrlistbulk_fstatat_emitted", stats.getattrlistbulkFstatat).
 		Int("object_type_unavailable_emitted", stats.objectTypeUnavailable).
 		Int("event_time_fallback_emitted", stats.eventTimeFallback).
+		Int("entries_before_window_skipped", stats.beforeWindow).
 		Msg("filesystem_timeline: collection complete")
 	return finishTimeline(ctx, st, stats, nil)
 }
@@ -208,7 +217,36 @@ func finishTimeline(ctx context.Context, st *collection.Status, stats *timelineS
 	st.Add("getattrlistbulk_fstatat_emitted", stats.getattrlistbulkFstatat)
 	st.Add("object_type_unavailable_emitted", stats.objectTypeUnavailable)
 	st.Add("event_time_fallback_emitted", stats.eventTimeFallback)
+	st.Add("entries_before_window_skipped", stats.beforeWindow)
 	return st.Finish(ctx, err)
+}
+
+// timelineBeforeWindow reports whether the modification, change and birth
+// times of the entry are all before the time window. An entry with an
+// observation error or without a birth time is never before the window:
+// Kangal cannot know that it is old. macOS gives a zero birth time when the
+// filesystem has none. The access time has no effect.
+func timelineBeforeWindow(candidate collection.FilesystemCandidate, since time.Time) bool {
+	metadata := candidate.Metadata()
+	identity := metadata.Identity()
+	return candidate.ObservationError() == "" &&
+		unchangedSince(metadata, since) &&
+		metadata.Has(collection.FilesystemMetadataBirthTime) &&
+		(identity.BTimeSec != 0 || identity.BTimeNsec != 0) &&
+		time.Unix(identity.BTimeSec, identity.BTimeNsec).Before(since)
+}
+
+// unchangedSince reports whether the modification and change times are both
+// before the start of the time window. The change time also finds a file whose
+// modification time was set back. The result is false without a window, or
+// when one of the times is not available.
+func unchangedSince(metadata collection.FilesystemMetadata, since time.Time) bool {
+	identity := metadata.Identity()
+	return !since.IsZero() &&
+		metadata.Has(collection.FilesystemMetadataModificationTime) &&
+		metadata.Has(collection.FilesystemMetadataChangeTime) &&
+		time.Unix(identity.MTimeSec, identity.MTimeNsec).Before(since) &&
+		time.Unix(identity.CTimeSec, identity.CTimeNsec).Before(since)
 }
 
 func timelineEntryRecord(

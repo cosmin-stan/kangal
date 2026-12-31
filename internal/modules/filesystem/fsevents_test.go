@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1805,6 +1806,11 @@ func collectModule(t testing.TB, m fseventsModule) ([]types.Record, error) {
 
 func newTestRun(t testing.TB) *collection.Run {
 	t.Helper()
+	return newTestRunSince(t, time.Time{})
+}
+
+func newTestRunSince(t testing.TB, since time.Time) *collection.Run {
+	t.Helper()
 	snapshot := collection.NewSnapshot(
 		"test-collection",
 		time.Date(2026, 9, 8, 8, 0, 0, 0, time.UTC),
@@ -1816,7 +1822,7 @@ func newTestRun(t testing.TB) *collection.Run {
 	if err != nil {
 		t.Fatalf("WithModulePlans() error = %v", err)
 	}
-	return collection.NewRun(snapshot, plans)
+	return collection.NewRun(snapshot.WithSince(since), plans)
 }
 
 func splitModuleRecords(t *testing.T, records []types.Record) (types.Record, map[string][]types.Record) {
@@ -2277,4 +2283,103 @@ func testJournalMeta(t testing.TB, size int64) fileMeta {
 		t.Fatal(err)
 	}
 	return fileMeta{Path: "journal", Size: size, Source: collection.FileSourceFstat, Metadata: metadata}
+}
+
+// The window selects whole journals. A journal before the window is not
+// opened, but its metadata stays in the output, and its modification time is
+// still the lower date bound of the next journal.
+func TestFSEventsTimeWindow(t *testing.T) {
+	// A test cannot set a change time. The window starts after the change time
+	// of the test files, so that only the modification times decide.
+	since := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	journals := []struct {
+		name  string
+		mtime time.Time
+	}{
+		{name: "000000000000000a", mtime: since.AddDate(0, 0, -9)},
+		{name: "0000000000000014", mtime: since.Add(-time.Second)},
+		{name: "000000000000001e", mtime: since},
+		{name: "0000000000000028", mtime: since.AddDate(0, 0, 2)},
+	}
+	store := createTestStore(t)
+	for i, journal := range journals {
+		path := filepath.Join(store, journal.name)
+		// The ID is between two journal names, so that the date estimate of the
+		// event uses the previous journal.
+		payload := appendTestEvent(nil, "file", uint64(5+i*10))
+		if err := os.WriteFile(path, gzipForTest(t, makeTestPage("1SLD", payload)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, journal.mtime, journal.mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := fseventsModule{storesResolver: func(context.Context) ([]string, error) { return []string{store}, nil }}
+	collect := func(since time.Time) (types.Record, map[string][]types.Record) {
+		t.Helper()
+		var records []types.Record
+		if err := m.Stream(t.Context(), newTestRunSince(t, since), func(record types.Record) error {
+			records = append(records, record)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := statustest.Validate(records); err != nil {
+			t.Errorf("status record: %v", err)
+		}
+		return splitModuleRecords(t, records)
+	}
+
+	fullStatus, full := collect(time.Time{})
+	if len(full["fsevent"]) != len(journals) || fullStatus.Data["partial"] != false || fullStatus.Data["journals_before_window_skipped"] != 0 {
+		t.Fatalf("without a window: events = %d, status = %#v, want every journal", len(full["fsevent"]), fullStatus.Data)
+	}
+	if start, present := fullStatus.Data["window_start_time"]; present {
+		t.Errorf("window_start_time = %v without a window, want no key", start)
+	}
+
+	status, byKind := collect(since)
+	for key, want := range map[string]any{
+		"window_start_time": since.Format(time.RFC3339), "partial": true, "journals_found_count": 4, "journals_opened_count": 2,
+		"journals_before_window_skipped": 2, "journal_errors": 0, "store_errors": 0, "events_emitted": 2,
+	} {
+		if got := status.Data[key]; got != want {
+			t.Errorf("status %s = %#v, want %#v", key, got, want)
+		}
+	}
+
+	var skipped []types.Record
+	for _, record := range byKind["volume_store"] {
+		if record.Data["entry_kind"] == "journal_before_window" {
+			skipped = append(skipped, record)
+		}
+	}
+	if len(skipped) != 2 {
+		t.Fatalf("journal_before_window records = %d, want 2", len(skipped))
+	}
+	for i, record := range skipped {
+		file := record.Data["file"].(map[string]any)
+		if filepath.Base(record.SourcePath) != journals[i].name || !record.EventTime.Equal(journals[i].mtime) || file["logical_size"] == nil {
+			t.Errorf("skipped journal %d = %s at %s with file %#v, want the metadata of %s", i, record.SourcePath, record.EventTime, file, journals[i].name)
+		}
+	}
+
+	// The kept events are the same as without a window, also their estimates.
+	events := byKind["fsevent"]
+	if len(events) != 2 {
+		t.Fatalf("fsevent records = %d, want 2", len(events))
+	}
+	for i, event := range events {
+		want := full["fsevent"][i+2]
+		if event.SourcePath != want.SourcePath || !event.EventTime.Equal(want.EventTime) || !reflect.DeepEqual(event.Data, want.Data) {
+			t.Errorf("event %d = %#v, want the same as without a window: %#v", i, event, want)
+		}
+	}
+
+	// A modification time that was set back does not hide a journal: its
+	// change time is in this window.
+	status, byKind = collect(time.Now().Add(-time.Hour))
+	if len(byKind["fsevent"]) != len(journals) || status.Data["journals_before_window_skipped"] != 0 || status.Data["partial"] != true {
+		t.Errorf("journals changed in the window: events = %d, status = %#v, want every journal", len(byKind["fsevent"]), status.Data)
+	}
 }

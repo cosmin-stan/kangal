@@ -41,7 +41,9 @@ type filesystemRequest struct {
 type unifiedLogRequest struct {
 	interests []collection.UnifiedLogInterest
 	consumers []sourceConsumer
-	end       time.Time
+	// since is the start of the collection time window, or the zero time.
+	since time.Time
+	end   time.Time
 }
 
 type resourceProviders struct {
@@ -151,7 +153,7 @@ func (p *Plan) instantiateResources(ctx context.Context, snapshot collection.Sna
 		}
 	}
 	if len(p.unifiedLogInterests) > 0 {
-		source, option, err := p.providers.unifiedLog(ctx, p.unifiedLogRequest(snapshot.StartedAt()))
+		source, option, err := p.providers.unifiedLog(ctx, p.unifiedLogRequest(snapshot))
 		if err != nil {
 			return nil, closeOnError(fmt.Errorf("construct unified_log source: %w", err))
 		}
@@ -180,10 +182,11 @@ func (p *Plan) filesystemRequest() filesystemRequest {
 	return request
 }
 
-func (p *Plan) unifiedLogRequest(end time.Time) unifiedLogRequest {
+func (p *Plan) unifiedLogRequest(snapshot collection.Snapshot) unifiedLogRequest {
 	request := unifiedLogRequest{
 		interests: append([]collection.UnifiedLogInterest(nil), p.unifiedLogInterests...),
-		end:       end,
+		since:     snapshot.Since(),
+		end:       snapshot.StartedAt(),
 	}
 	for _, module := range p.modules {
 		if module.sources&sourceUnifiedLog == 0 {

@@ -609,6 +609,11 @@ func timelineTestSnapshot() collection.Snapshot {
 
 func newTimelineTestRun(t *testing.T, handle collection.FilesystemHandle) *collection.Run {
 	t.Helper()
+	return newTimelineTestRunSince(t, handle, time.Time{})
+}
+
+func newTimelineTestRunSince(t *testing.T, handle collection.FilesystemHandle, since time.Time) *collection.Run {
+	t.Helper()
 	plans, err := collection.WithModulePlans(map[string]collection.ModulePlan{
 		filesystemTimelineModuleName: module{}.Plan(),
 	})
@@ -621,7 +626,7 @@ func newTimelineTestRun(t *testing.T, handle collection.FilesystemHandle) *colle
 	if err != nil {
 		t.Fatalf("WithFilesystemHandles() error = %v", err)
 	}
-	return collection.NewRun(timelineTestSnapshot(), plans, handles)
+	return collection.NewRun(timelineTestSnapshot().WithSince(since), plans, handles)
 }
 
 func streamTimelineTest(ctx context.Context, run *collection.Run) ([]types.Record, error) {
@@ -722,4 +727,63 @@ func timelineTestAllBulkFields() collection.FilesystemMetadataField {
 func TestFilesystemTimelineStatusContract(t *testing.T) {
 	statustest.Completed(t, "filesystem_timeline", module{}, newTimelineTestRun(t, &fakeTimelineFilesystemHandle{}))
 	statustest.SinkFailure(t, module{}, newTimelineTestRun(t, &fakeTimelineFilesystemHandle{}), 1)
+}
+
+func TestFilesystemTimelineWindow(t *testing.T) {
+	const start = 1_700_000_000
+	const old, recent = start - 100, start + 100
+	entry := func(path string, mtime, ctime, btime int64, missing collection.FilesystemMetadataField, observationError string) collection.FilesystemCandidate {
+		identity := timelineTestIdentity()
+		identity.ATimeSec = recent // the access time must have no effect
+		identity.MTimeSec, identity.CTimeSec, identity.BTimeSec = mtime, ctime, btime
+		if btime == 0 {
+			identity.BTimeNsec = 0
+		}
+		metadata := newTimelineTestMetadata(t, "getattrlistbulk", identity, 1, 7, timelineTestAllBulkFields()&^missing)
+		return newTimelineTestCandidate(t, path, 0, metadata, "", observationError)
+	}
+	candidates := []collection.FilesystemCandidate{
+		entry("/old", old, old, old, 0, ""),
+		entry("/just-before", start-1, start-1, start-1, 0, ""),
+		entry("/modified", recent, old, old, 0, ""),
+		entry("/changed", old, recent, old, 0, ""),
+		entry("/born", old, old, recent, 0, ""),
+		entry("/at-start", start, old, old, 0, ""),
+		entry("/no-mtime", old, old, old, collection.FilesystemMetadataModificationTime, ""),
+		entry("/no-ctime", old, old, old, collection.FilesystemMetadataChangeTime, ""),
+		entry("/no-btime", old, old, old, collection.FilesystemMetadataBirthTime, ""),
+		entry("/zero-btime", old, old, 0, 0, ""),
+		entry("/failed", old, old, old, 0, "stat failed"),
+	}
+	handle := &fakeTimelineFilesystemHandle{}
+	for i := range candidates {
+		handle.deliveries = append(handle.deliveries, timelineTestDelivery{candidate: &candidates[i]})
+	}
+	run := newTimelineTestRunSince(t, handle, time.Unix(start, 0))
+	records, err := streamTimelineTest(t.Context(), run)
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	if err := statustest.Validate(records); err != nil {
+		t.Errorf("status record: %v", err)
+	}
+	var paths []string
+	for _, record := range records[:len(records)-1] {
+		paths = append(paths, record.SourcePath)
+	}
+	want := []string{"/modified", "/changed", "/born", "/at-start", "/no-mtime", "/no-ctime", "/no-btime", "/zero-btime", "/failed"}
+	if !slices.Equal(paths, want) {
+		t.Errorf("entries = %v, want %v", paths, want)
+	}
+	status := records[len(records)-1].Data
+	for key, want := range map[string]any{
+		"window_start_time":             "2023-11-14T22:13:20Z",
+		"entries_emitted":               9,
+		"entries_before_window_skipped": 2,
+		"partial":                       true,
+	} {
+		if got := status[key]; got != want {
+			t.Errorf("status[%q] = %#v, want %#v", key, got, want)
+		}
+	}
 }

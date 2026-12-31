@@ -31,6 +31,16 @@ kangal collect -m all --split-size 500M
 # Creates: 20251113-143022-host1-kangal.tar.001, 20251113-143022-host1-kangal.tar.002, ...
 ```
 
+- Collect only the last 7 days from the modules with large output:
+
+```bash
+kangal collect -m filesystem,logs --since 7d
+```
+
+`--since` has an effect only on `fsevents`, `unifiedlogs` and
+`filesystem_timeline`. See
+[Collect a recent period](modules-and-groups.md#collect-a-recent-period).
+
 - Upload the archive to a presigned S3 PUT URL, then delete the local file:
 
 ```bash

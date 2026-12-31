@@ -34,6 +34,7 @@ type Opts struct {
 	Modules       []string
 	CollectionID  string
 	Concurrency   int
+	Since         time.Time // start of the --since window; the zero time means no window
 	Verbose       bool
 	NoCompression bool
 	NoArchive     bool
@@ -110,6 +111,16 @@ var rootCmd = &cobra.Command{
 		s3PutURL := takeS3PutURL()
 		keepLocal, _ := cmd.Flags().GetBool("keep-local")
 		showProgress, _ := cmd.Flags().GetBool("progress")
+		var since time.Time
+		sinceFlag, _ := cmd.Flags().GetString("since")
+		// An explicitly empty --since is an error, so an unset shell variable
+		// does not silently remove the window.
+		if sinceFlag != "" || cmd.Flags().Changed("since") {
+			since, err = parseSince(sinceFlag, time.Now())
+			if err != nil {
+				return fmt.Errorf("--since: %w", err)
+			}
+		}
 		var splitSize int64
 		if splitSizeFlag != "" {
 			splitSize, err = parseByteSize(splitSizeFlag)
@@ -124,6 +135,7 @@ var rootCmd = &cobra.Command{
 			Modules:       nil,
 			CollectionID:  collectionID,
 			Concurrency:   concurrency,
+			Since:         since,
 			Verbose:       verboseFlag,
 			NoCompression: noCompression,
 			NoArchive:     noArchive,

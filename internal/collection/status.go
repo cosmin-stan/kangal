@@ -43,6 +43,9 @@ const (
 	// EvidencePartialCounter counts the records whose evidence_partial is
 	// true. Emit writes it. Add must not write it.
 	EvidencePartialCounter = "evidence_partial_emitted"
+	// WindowStartKey is the start of the time window of the module, in RFC
+	// 3339 format. SetWindow writes it. The key is absent without a window.
+	WindowStartKey = "window_start_time"
 	// TerminationCompleted means the module ran to its end.
 	TerminationCompleted = "completed"
 	// TerminationCancelled means the context stopped the module.
@@ -88,6 +91,7 @@ var (
 		"termination":     true,
 		"partial":         true,
 		"records_emitted": true,
+		WindowStartKey:    true,
 	}
 
 	// keptEvidenceIssueKinds are the issue kinds that lose no evidence.
@@ -424,8 +428,8 @@ func (s *Status) Add(counter string, n int) {
 }
 
 // Set writes one descriptive key. Set panics on a helper key (record_kind,
-// termination, partial, records_emitted and every source_ key) and on an
-// integer value. Use Add for integers.
+// termination, partial, records_emitted, window_start_time and every source_
+// key) and on an integer value. Use Add for integers.
 func (s *Status) Set(key string, v any) {
 	if key == "" || reservedKeys[key] || strings.HasPrefix(key, "source_") {
 		panic(fmt.Sprintf("collection status: key %q is a helper key", key))
@@ -436,6 +440,19 @@ func (s *Status) Set(key string, v any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.descriptive[key] = v
+}
+
+// SetWindow records that the module collects only evidence at or after since.
+// A window always sets partial, also when no counter shows evidence that the
+// module left out: a source that applies the window itself does not report
+// what it left out. The zero time means no window, and SetWindow does nothing.
+func (s *Status) SetWindow(since time.Time) {
+	if since.IsZero() {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.helper[WindowStartKey] = since.UTC().Format(time.RFC3339Nano)
 }
 
 // SourceError records the error text of one failed source in source_errors.
@@ -533,6 +550,9 @@ func (s *Status) AddUnifiedLogSummary(q UnifiedLogQuery, sum UnifiedLogSummary) 
 	}
 	if len(scopes) > 0 {
 		s.helper["query_scope"] = strings.Join(scopes, ",")
+	}
+	if !q.Start.IsZero() {
+		s.helper["query_start"] = q.Start.UTC().Format(time.RFC3339Nano)
 	}
 	if !q.End.IsZero() {
 		s.helper["query_end"] = q.End.UTC().Format(time.RFC3339Nano)
@@ -716,7 +736,7 @@ func (s *Status) recordLocked(termination string) types.Record {
 
 func (s *Status) partialLocked(termination string) bool {
 	if termination != TerminationCompleted || len(s.sourceErrors) > 0 || s.lossyIssues ||
-		s.evidencePartial > 0 {
+		s.evidencePartial > 0 || s.helper[WindowStartKey] != nil {
 		return true
 	}
 	for key, n := range s.counters {
@@ -772,14 +792,18 @@ type Reason struct {
 type Reasons []Reason
 
 // PartialReasons returns the causes of a partial status record from its
-// standard fields: termination, source_errors, the source_issues that lose
-// evidence, the _errors and _skipped counters above 0 and
-// evidence_partial_emitted above 0. It accepts the data of a record before
+// standard fields: termination, window_start_time, source_errors, the
+// source_issues that lose evidence, the _errors and _skipped counters above 0
+// and evidence_partial_emitted above 0. It accepts the data of a record before
 // and after a JSON round trip.
 func PartialReasons(data map[string]any) Reasons {
 	var reasons Reasons
 	if termination, ok := data["termination"].(string); ok && termination != TerminationCompleted {
 		reasons = append(reasons, Reason{Cause: CauseOther, Source: "termination", Text: termination})
+	}
+
+	if start, ok := data[WindowStartKey].(string); ok {
+		reasons = append(reasons, Reason{Cause: CauseOther, Source: WindowStartKey, Text: start + ": evidence from before this time is not complete"})
 	}
 
 	sourceErrors := stringMap(data["source_errors"])

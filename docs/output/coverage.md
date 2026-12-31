@@ -52,6 +52,8 @@ Its module emits coverage records for those failures and terminal source failure
 A path that macOS protects gets an `excluded_entry` record, not a coverage
 record. A `firmlink_not_present` issue gets no record.
 Symlink non-traversal alone does not make status partial.
+A [time window](../guide/modules-and-groups.md#collect-a-recent-period)
+does not change the walk. The timeline module leaves out the older entries.
 Do not use missing coverage as proof that an artifact does not exist.
 
 **Paths that macOS protects**
@@ -95,6 +97,13 @@ applies its own device filter. `sudo_history` uses the focused
 `sudo_commands` query. When you select two or more modules with different
 focused queries, Kangal runs one query that matches the events of all of them.
 Each focused module receives only its own matches.
+
+With a [time window](../guide/modules-and-groups.md#collect-a-recent-period),
+the query has a start time only when `unifiedlogs` is the only selected Unified
+Log module. This start is a whole second at or before the start of the window.
+`connected_devices` and `sudo_history` have no time window. When you also select
+one of them, the query reads all retained entries and can take more time.
+`unifiedlogs` then leaves out the older entries itself.
 
 Malformed lines keep all their raw bytes and diagnostics.
 A combined query delivers each malformed line to every focused consumer that is

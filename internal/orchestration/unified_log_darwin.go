@@ -32,6 +32,10 @@ const (
 	unifiedLogQueueCapacity = 16
 	unifiedLogWaitDelay     = 5 * time.Second
 
+	// unifiedLogTimeLayout is the layout of the --start and --end values. log
+	// accepts whole seconds only.
+	unifiedLogTimeLayout = "2006-01-02 15:04:05-0700"
+
 	// unifiedLogSudoPredicate reduces a focused query to sudo command
 	// notices. sudo emits one authpriv notice per command with the acting
 	// user, TTY, working directory, target user, and full COMMAND path plus
@@ -271,10 +275,12 @@ func newUnifiedLogSource(
 		return nil, nil, err
 	}
 	effectiveEnd := unifiedLogEffectiveEnd(request.end)
-	args := unifiedLogArgs(scopes, effectiveEnd)
+	effectiveStart := unifiedLogEffectiveStart(request)
+	args := unifiedLogArgs(scopes, effectiveStart, effectiveEnd)
 	query := collection.UnifiedLogQuery{
 		Scope:      unifiedLogPrimaryScope(scopes),
 		Scopes:     scopes,
+		Start:      effectiveStart,
 		End:        effectiveEnd,
 		Invocation: strings.Join(append([]string{unifiedLogBinary}, args...), " "),
 	}
@@ -375,13 +381,16 @@ func validateUnifiedLogConsumerInterests(interests []collection.UnifiedLogIntere
 	return nil
 }
 
-func unifiedLogArgs(scopes []collection.UnifiedLogInterest, end time.Time) []string {
+func unifiedLogArgs(scopes []collection.UnifiedLogInterest, start, end time.Time) []string {
 	args := []string{
 		"show",
 		"--style", "ndjson",
 		"--info",
 		"--debug",
-		"--end", end.UTC().Format("2006-01-02 15:04:05-0700"),
+		"--end", end.UTC().Format(unifiedLogTimeLayout),
+	}
+	if !start.IsZero() {
+		args = append(args, "--start", start.UTC().Format(unifiedLogTimeLayout))
 	}
 	if len(scopes) == 1 && scopes[0] == collection.UnifiedLogInterestAll {
 		return args
@@ -409,6 +418,23 @@ func unifiedLogArgs(scopes []collection.UnifiedLogInterest, end time.Time) []str
 	}
 	args = append(args, "--predicate", strings.Join(wrapped, " OR "))
 	return args
+}
+
+// unifiedLogEffectiveStart returns the start boundary of the command: the
+// largest whole second that is not after the window start. It returns the zero
+// time when there is no window, or when a consumer does not request all
+// entries. Such a consumer has no window, so the command must read every
+// retained entry, and the consumers with a window filter the entries.
+func unifiedLogEffectiveStart(request unifiedLogRequest) time.Time {
+	if request.since.IsZero() {
+		return time.Time{}
+	}
+	for _, consumer := range request.consumers {
+		if !slices.Contains(consumer.unifiedLogInterests, collection.UnifiedLogInterestAll) {
+			return time.Time{}
+		}
+	}
+	return request.since.UTC().Truncate(time.Second)
 }
 
 // unifiedLogEffectiveEnd returns the smallest whole-second boundary that does

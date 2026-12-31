@@ -84,6 +84,7 @@ type collectionStats struct {
 	journalsOpened      int
 	journalErrors       int
 	journalChanges      int
+	journalsSkipped     int
 	gzipMembers         int
 	pages               int
 	events              int
@@ -189,7 +190,7 @@ func (m fseventsModule) Stream(ctx context.Context, run *collection.Run, emit fu
 // collection status.
 func newCollector(snapshot collection.Snapshot, emit func(types.Record) error) *collector {
 	collectedAt := time.Now().UTC()
-	return &collector{
+	c := &collector{
 		snapshot:    snapshot,
 		collectedAt: collectedAt,
 		st: collection.NewStatus(collection.StatusEnvelope{
@@ -202,6 +203,8 @@ func newCollector(snapshot collection.Snapshot, emit func(types.Record) error) *
 		seenStores: make(map[fileID]seenStore),
 		eventFlags: make(map[uint32]map[string]any),
 	}
+	c.st.SetWindow(snapshot.Since())
+	return c
 }
 
 // collect reads every live store. It returns the store paths and the error
@@ -510,6 +513,15 @@ func (c *collector) collectJournals(ctx context.Context, store *storeInfo, journ
 			previous = nil
 			continue
 		}
+		if unchangedSince(journals[i].Meta.Metadata, c.snapshot.Since()) {
+			if err := c.skipJournal(*store, journals[i]); err != nil {
+				return err
+			}
+			// Its modification time is still the lower date bound of the next
+			// journal, as in a collection without a window.
+			previous = &journals[i]
+			continue
+		}
 		anchorOK, err := c.collectJournal(ctx, store, &journals[i], previous)
 		if err != nil {
 			return err
@@ -520,6 +532,15 @@ func (c *collector) collectJournals(ctx context.Context, store *storeInfo, journ
 		}
 	}
 	return nil
+}
+
+// skipJournal records the metadata of a journal that the time window leaves
+// out. The module does not open the journal. FSEvents has no exact event time,
+// so the window selects whole journals.
+func (c *collector) skipJournal(store storeInfo, journal journalInfo) error {
+	c.stats.journalsSkipped++
+	log.Debug().Str("journal", journal.Path).Msg("fsevents: journal is before the time window; not opened")
+	return c.emitStoreEntry(journal.Path, store, "journal_before_window", &journal.Meta, nil)
 }
 
 func (c *collector) collectUUID(ctx context.Context, store storeInfo, name string) (string, error) {
@@ -1033,6 +1054,7 @@ func (c *collector) finish(ctx context.Context, storePaths []string, err error) 
 		{"journals_opened_count", c.stats.journalsOpened},
 		{"journal_errors", c.stats.journalErrors},
 		{"journal_changes_count", c.stats.journalChanges},
+		{"journals_before_window_skipped", c.stats.journalsSkipped},
 		{"gzip_members_emitted", c.stats.gzipMembers},
 		{"pages_emitted", c.stats.pages},
 		{"events_emitted", c.stats.events},

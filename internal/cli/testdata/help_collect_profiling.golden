@@ -12,6 +12,10 @@ Examples:
   # output directory; do not make a .tar
   kangal collect -m chrome --no-archive
 
+  # Run the filesystem and logs categories, and limit their large modules to
+  # the last 7 days
+  kangal collect -m filesystem,logs --since 7d
+
   # Send records as plain JSONL to a receiver on localhost port 9000
   kangal collect -m triage --tcp 9000
 
@@ -30,6 +34,11 @@ Collection:
       --concurrency int        maximum modules that run at the same time;
                                0 means no limit (default 8)
       --collection-id string   ID for this run (default: a new UUID)
+      --since string           limit fsevents, unifiedlogs and
+                               filesystem_timeline to data since an age
+                               (90m, 12h, 7d), a UTC date (2026-12-01) or
+                               an RFC 3339 time; other modules collect
+                               everything
 
 Output:
   -o, --out string          write all records to this one file (gzip JSONL

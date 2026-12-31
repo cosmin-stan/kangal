@@ -99,6 +99,8 @@ exits with status 1, and writes no output.
   [Groups](#groups).
 - An item in `-m` is empty, for example in `-m triage,` or `-m ''`. Give a
   module or group name, or remove the extra comma.
+- The value of `--since` is not correct, or no selected module uses this
+  flag. See [Collect a recent period](#collect-a-recent-period).
 
 ## Modules with large output
 
@@ -124,3 +126,40 @@ million records. The next largest modules wrote 0.45 million records
     metadata record per observed path. A host can produce millions of records
     and tens of GB of output. Use an output target with enough free
     space, and use root plus Full Disk Access when complete coverage matters.
+
+### Collect a recent period
+
+Use `--since` when you know the start time of the investigation. The flag sets
+the start of a time window for `fsevents`, `unifiedlogs` and
+`filesystem_timeline`. It has no effect on the other modules. They collect
+everything.
+
+- Collect the last 7 days from the large-output modules:
+
+```bash
+kangal collect -m filesystem,logs --since 7d
+```
+
+| Value | Example | Start of the window |
+|---|---|---|
+| An age in minutes (`m`), hours (`h`) or days (`d`) | `90m`, `12h`, `7d` | This time before Kangal starts. One day is 24 hours. |
+| A date | `2026-12-01` | 00:00 UTC on this date. |
+| An RFC 3339 time | `2026-12-01T08:00:00+02:00` | This time. |
+
+Each module selects its data in a different way:
+
+| Module | Data that the module writes |
+|---|---|
+| `fsevents` | The journals with a modification or change time at or after the start. Kangal writes these journals whole, because FSEvents has no exact event time. Thus, they can contain older events. Each other journal gets one metadata record. |
+| `unifiedlogs` | The entries with a timestamp at or after the start. |
+| `filesystem_timeline` | The entries with a modification, change or birth time at or after the start. The walk still goes through the full scope. |
+
+The status record of each of these modules gives the start in
+`window_start_time`. It has `partial: true`, because the collection is not
+complete. See [Status record](../output/status-record.md).
+
+!!! warning "A time window can leave out important evidence"
+    An intrusion can start before its first known sign. Kangal also compares
+    the start with times from the clock of the host. If that clock was wrong,
+    the window can leave out recent evidence. If you are not sure, do not use
+    `--since`.

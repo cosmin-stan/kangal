@@ -1468,14 +1468,14 @@ func TestUnifiedLogQueryScopesResolvesFocusedSets(t *testing.T) {
 
 func TestUnifiedLogArgsCombinesFocusedPredicates(t *testing.T) {
 	end := time.Date(2026, 8, 27, 15, 0, 0, 0, time.UTC)
-	sudoOnly := unifiedLogArgs([]collection.UnifiedLogInterest{collection.UnifiedLogInterestSudoCommands}, end)
+	sudoOnly := unifiedLogArgs([]collection.UnifiedLogInterest{collection.UnifiedLogInterestSudoCommands}, time.Time{}, end)
 	if got := unifiedLogArgValue(sudoOnly, "--predicate"); got != unifiedLogSudoPredicate {
 		t.Fatalf("sudo predicate = %q", got)
 	}
 	combined := unifiedLogArgs([]collection.UnifiedLogInterest{
 		collection.UnifiedLogInterestConnectedDevices,
 		collection.UnifiedLogInterestSudoCommands,
-	}, end)
+	}, time.Time{}, end)
 	got := unifiedLogArgValue(combined, "--predicate")
 	if !strings.Contains(got, "("+unifiedLogConnectedDevicesPredicate+") OR ("+unifiedLogSudoPredicate+")") {
 		t.Fatalf("combined predicate = %q", got)
@@ -2204,5 +2204,58 @@ func BenchmarkUnifiedLogDecodeV1(b *testing.B) {
 		if _, _, err := decodeUnifiedLogItemV1(unifiedLogBenchLine); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// The command gets a start boundary only when every consumer reads all
+// entries. A focused consumer has no time window, so a start boundary would
+// remove its evidence.
+func TestUnifiedLogSourceStartBoundary(t *testing.T) {
+	since := time.Date(2026, 12, 24, 9, 30, 15, 999, time.FixedZone("offset", 60*60))
+	all := singleAllUnifiedLogRequest().consumers[0]
+	wantStart := time.Date(2026, 12, 24, 8, 30, 15, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		since     time.Time
+		consumers []sourceConsumer
+		want      time.Time
+	}{
+		{name: "no window", consumers: []sourceConsumer{all}},
+		{name: "only all entries", since: since, consumers: []sourceConsumer{all}, want: wantStart},
+		{name: "shared with sudo commands", since: since, consumers: []sourceConsumer{all, sudoConsumerForTest()}},
+		{name: "shared with connected devices", since: since, consumers: []sourceConsumer{devicesConsumerForTest(), all}},
+		{name: "only sudo commands", since: since, consumers: []sourceConsumer{sudoConsumerForTest()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var interests []collection.UnifiedLogInterest
+			for _, consumer := range tc.consumers {
+				interests = append(interests, consumer.unifiedLogInterests...)
+			}
+			runner := &unifiedLogRunnerCapture{stdout: io.NopCloser(strings.NewReader(""))}
+			source, handles, err := newUnifiedLogSource(t.Context(), unifiedLogRequest{
+				interests: interests,
+				consumers: tc.consumers,
+				since:     tc.since,
+				end:       since.Add(time.Hour),
+			}, runner.run, 4)
+			if err != nil {
+				t.Fatalf("newUnifiedLogSource() error = %v", err)
+			}
+			t.Cleanup(func() { _ = source.Close() })
+
+			if got := containsUnifiedLogArg(source.args, "--start"); got != !tc.want.IsZero() {
+				t.Fatalf("args contain --start = %v, want %v: %v", got, !tc.want.IsZero(), source.args)
+			}
+			if !tc.want.IsZero() {
+				if got, want := unifiedLogArgValue(source.args, "--start"), "2026-12-24 08:30:15+0000"; got != want {
+					t.Errorf("--start = %q, want %q: a whole second that is not after the window start", got, want)
+				}
+			}
+			for name, handle := range handles {
+				if got := handle.Query().Start; !got.Equal(tc.want) {
+					t.Errorf("%s Query().Start = %v, want %v", name, got, tc.want)
+				}
+			}
+		})
 	}
 }

@@ -25,6 +25,13 @@ macOS `log` accepts whole-second boundaries only. Derive one fixed `--end` from
 avoids omitting pre-snapshot evidence and adds less than one second to the fixed
 boundary. Report this effective value in `UnifiedLogQuery.End`.
 
+A collection can have a time window (`Snapshot.Since()`, from `--since`). Add a
+fixed `--start` only when every consumer requests `all`. A focused consumer has
+no window and must receive its matches from all retained entries. Derive the
+value from `Snapshot.Since()` by rounding down to a whole second. Report it in
+`UnifiedLogQuery.Start`. A consumer that has a window must always filter the
+entries itself.
+
 A single focused interest uses its own predicate:
 
 - `connected_devices`: physical-device candidates.
@@ -128,7 +135,7 @@ consumer. Only the source counters describe it.
 and then returns its `UnifiedLogSummary`. The summary separates source-global
 counters from consumer-routed counters and includes bounded-queue pressure,
 stderr, and prepare/start/read/wait failure phases. `UnifiedLogHandle.Query`
-reports the shared query scope, upper boundary, and invocation. The provider
+reports the shared query scope, boundaries, and invocation. The provider
 returns a typed `UnifiedLogSourceError` to the scheduler. `Consume` returns the
 terminal summary with a nil error. The counters stay intact and the failed
 phase's field is set. Modules use the summary to emit durable status ([OUT-7](../kangal-module-conventions.md#out-7-errors-as-evidence)).

@@ -927,3 +927,81 @@ func TestStatusContractUnifiedLogs(t *testing.T) {
 		statustest.SinkFailure(t, module{}, newUnifiedLogTestRun(t, handle), 1)
 	})
 }
+
+// The module filters entries itself, because log gets no start boundary when
+// another module shares the query, and only a whole-second one otherwise.
+func TestUnifiedLogsTimeWindow(t *testing.T) {
+	since := time.Date(2026, 12, 24, 8, 30, 15, 500_000_000, time.UTC)
+	stdout := strings.Join([]string{
+		`{"timestamp":"2026-12-24 09:30:15.499999+0100","eventMessage":"before"}`,
+		`{"timestamp":"2026-12-24 09:30:15.500000+0100","eventMessage":"at the start"}`,
+		`{"timestamp":"2026-12-24 08:30:16.000000+0000","eventMessage":"after"}`,
+		`{"timestamp":"unknown","eventMessage":"no usable time"}`,
+		`not-json`,
+		`{"finished":1,"count":4}`,
+	}, "\n") + "\n"
+	handle := fakeHandle(t, stdout, "a warning", collection.UnifiedLogSummary{SourceReportedCount: 4, SourceCountSet: true})
+	handle.query.Start = since.Truncate(time.Second)
+
+	plans, err := collection.WithModulePlans(map[string]collection.ModulePlan{moduleName: module{}.Plan()})
+	if err != nil {
+		t.Fatalf("WithModulePlans(): %v", err)
+	}
+	handles, err := collection.WithUnifiedLogHandles(map[string]collection.UnifiedLogHandle{moduleName: handle})
+	if err != nil {
+		t.Fatalf("WithUnifiedLogHandles(): %v", err)
+	}
+	var recs []types.Record
+	run := collection.NewRun(unifiedLogTestSnapshot().WithSince(since), plans, handles)
+	if err := (module{}).Stream(t.Context(), run, func(r types.Record) error {
+		recs = append(recs, r)
+		return nil
+	}); err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	if err := statustest.Validate(recs); err != nil {
+		t.Errorf("status record: %v", err)
+	}
+
+	status, entries := splitRecords(t, recs)
+	var messages []string
+	for _, entry := range entries {
+		if message, ok := entry.Data["eventMessage"].(string); ok {
+			messages = append(messages, message)
+		}
+	}
+	if got, want := strings.Join(messages, ","), "at the start,after,no usable time"; got != want {
+		t.Errorf("entries = %q, want %q", got, want)
+	}
+	for key, want := range map[string]any{
+		"window_start_time":             "2026-12-24T08:30:15.5Z",
+		"query_start":                   "2026-12-24T08:30:15Z",
+		"entries_emitted":               3,
+		"entries_before_window_skipped": 1,
+		"malformed_emitted":             1,
+		"partial":                       true,
+	} {
+		if got := status.Data[key]; got != want {
+			t.Errorf("status %s = %#v, want %#v", key, got, want)
+		}
+	}
+	if issues := statusIssues(t, status, "count_mismatch"); len(issues) != 0 {
+		t.Errorf("count_mismatch = %v, want none: the entries before the window are counted", issues)
+	}
+	if note, present := status.Data["note"]; present {
+		t.Errorf("note = %q, want none", note)
+	}
+}
+
+func TestUnifiedLogsNoTimeWindow(t *testing.T) {
+	stdout := `{"timestamp":"1999-01-01 00:00:00.000000+0000","eventMessage":"old"}` + "\n"
+	status, entries := splitRecords(t, collectWith(t, fakeHandle(t, stdout, "", collection.UnifiedLogSummary{})))
+	if len(entries) != 1 || status.Data["partial"] != false || status.Data["entries_before_window_skipped"] != 0 {
+		t.Errorf("entries/status = %d/%#v, want every entry and a complete status", len(entries), status.Data)
+	}
+	for _, key := range []string{"window_start_time", "query_start"} {
+		if value, present := status.Data[key]; present {
+			t.Errorf("status %s = %v, want no key without a window", key, value)
+		}
+	}
+}

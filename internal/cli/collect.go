@@ -34,6 +34,7 @@ func init() {
 	flags.StringP("modules", "m", "", "modules or groups to run, comma-separated (see kangal list)")
 	flags.Int("concurrency", defaultModuleConcurrency, "maximum modules that run at the same time; 0 means no limit")
 	flags.String("collection-id", "", "ID for this run (default: a new UUID)")
+	flags.String("since", "", "limit fsevents, unifiedlogs and filesystem_timeline to data since an age (90m, 12h, 7d), a UTC date (2026-12-01) or an RFC 3339 time; other modules collect everything")
 	flags.StringP("out", "o", "", "write all records to this one file (gzip JSONL unless --no-compression)")
 	flags.Bool("no-compression", false, "write plain JSONL, not gzip")
 	flags.Bool("no-archive", false, "keep the output directory; do not make a .tar")
@@ -42,7 +43,7 @@ func init() {
 	flags.BoolP("progress", "p", false, "show live progress on stderr, with the Kangal logo when the terminal can draw images (terminal only)")
 	flags.Bool("s3-upload", false, "upload the output file to the presigned S3 PUT URL in KANGAL_S3_PUT_URL (⚠️ use sudo -E)")
 	flags.Bool("keep-local", false, "keep the local file after the upload")
-	setHelpGroup(collectCmd, "Collection", "modules", "concurrency", "collection-id")
+	setHelpGroup(collectCmd, "Collection", "modules", "concurrency", "collection-id", "since")
 	setHelpGroup(collectCmd, "Output", "out", "no-compression", "no-archive", "split-size", "tcp", "progress")
 	setHelpGroup(collectCmd, "Upload", "s3-upload", "keep-local")
 	collectCmd.SetUsageFunc(collectUsage)
@@ -59,6 +60,10 @@ var collectCmd = &cobra.Command{
   # Run the browser/chrome category with its short name, and keep the
   # output directory; do not make a .tar
   kangal collect -m chrome --no-archive
+
+  # Run the filesystem and logs categories, and limit their large modules to
+  # the last 7 days
+  kangal collect -m filesystem,logs --since 7d
 
   # Send records as plain JSONL to a receiver on localhost port 9000
   kangal collect -m triage --tcp 9000
@@ -81,6 +86,9 @@ var collectCmd = &cobra.Command{
 			return err
 		}
 		if err := validateModuleNames(opts.Modules); err != nil {
+			return err
+		}
+		if err := validateSince(opts); err != nil {
 			return err
 		}
 		uploader, err := newUploader(opts, time.Now())
@@ -141,7 +149,7 @@ var collectCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("plan collection: %w", err)
 		}
-		snapshot := newCollectionSnapshot(collectionID)
+		snapshot := newCollectionSnapshot(collectionID).WithSince(opts.Since)
 
 		// Create the writer even if preflightErr is set, so manifests can be emitted.
 		w, err := output.NewWriter(output.Config{

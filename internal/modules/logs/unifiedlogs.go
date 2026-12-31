@@ -86,6 +86,9 @@ type streamStats struct {
 	malformed         int
 	timestampUnparsed int
 	trailers          int
+	// beforeWindow counts the entries that log returned and that the time
+	// window left out.
+	beforeWindow int
 }
 
 func (module) Stream(ctx context.Context, run *collection.Run, fn func(types.Record) error) error {
@@ -99,6 +102,11 @@ func (module) Stream(ctx context.Context, run *collection.Run, fn func(types.Rec
 		SourcePath:  logStore,
 	}, fn)
 	st.Set("log_store", logStore)
+	var since time.Time
+	if run != nil {
+		since = run.Snapshot().Since()
+	}
+	st.SetWindow(since)
 
 	handle, err := run.UnifiedLog(moduleName)
 	if err != nil {
@@ -124,18 +132,18 @@ func (module) Stream(ctx context.Context, run *collection.Run, fn func(types.Rec
 	log.Debug().Msg("unifiedlogs: starting collection")
 
 	summary, consumeErr := handle.Consume(ctx, func(item collection.UnifiedLogItem) error {
-		return handleItem(item, collectedAt, stats, st)
+		return handleItem(item, collectedAt, since, stats, st)
 	})
 	summary.Stderr = strings.TrimSpace(summary.Stderr)
 	st.AddUnifiedLogSummary(query, summary)
 	addStreamStats(st, stats)
 	addReportedCountCheck(st, summary, stats)
 	sourceFailed := summaryHasSourceFailure(summary)
-	if stats.entries == 0 && (summary.Stderr != "" || sourceFailed) {
+	if stats.entries+stats.beforeWindow == 0 && (summary.Stderr != "" || sourceFailed) {
 		st.Set("note", "No log entries were collected. The local log store may not be accessible. Run as root or give the binary Full Disk Access.")
 	}
 
-	log.Debug().Int("lines_read", stats.linesRead).Int("entries", stats.entries).Int("malformed", stats.malformed).Int("timestamp_unparsed", stats.timestampUnparsed).Int("stream_trailers", stats.trailers).Msg("unifiedlogs: finished collection")
+	log.Debug().Int("lines_read", stats.linesRead).Int("entries", stats.entries).Int("malformed", stats.malformed).Int("timestamp_unparsed", stats.timestampUnparsed).Int("stream_trailers", stats.trailers).Int("before_window", stats.beforeWindow).Msg("unifiedlogs: finished collection")
 
 	var sourceErr *collection.UnifiedLogSourceError
 	var sinkErr *collection.SinkError
@@ -160,20 +168,23 @@ func addStreamStats(st *collection.Status, stats *streamStats) {
 	st.Add("malformed_emitted", stats.malformed)
 	st.Add("timestamp_unparsed_count", stats.timestampUnparsed)
 	st.Add("trailers_emitted", stats.trailers)
+	st.Add("entries_before_window_skipped", stats.beforeWindow)
 }
 
 // addReportedCountCheck compares the parsed entry count with the count that
-// log reported in its stream trailer. A difference means that entries were
+// log reported in its stream trailer. The parsed count includes the entries
+// that the time window left out. A difference means that entries were
 // lost or counted twice. The status record then has a count_mismatch issue.
 func addReportedCountCheck(st *collection.Status, summary collection.UnifiedLogSummary, stats *streamStats) {
-	if !summary.SourceCountSet || summary.SourceReportedCount == int64(stats.entries) {
+	parsed := stats.entries + stats.beforeWindow
+	if !summary.SourceCountSet || summary.SourceReportedCount == int64(parsed) {
 		return
 	}
-	log.Debug().Int("parsed_entries", stats.entries).Int64("reported_count", summary.SourceReportedCount).Msg("unifiedlogs: parsed entry count differs from log's reported count")
+	log.Debug().Int("parsed_entries", parsed).Int64("reported_count", summary.SourceReportedCount).Msg("unifiedlogs: parsed entry count differs from log's reported count")
 	st.Issue(collection.Issue{
 		Kind:  "count_mismatch",
 		Path:  logStore,
-		Error: fmt.Sprintf("parsed %d entries but log reported %d", stats.entries, summary.SourceReportedCount),
+		Error: fmt.Sprintf("parsed %d entries but log reported %d", parsed, summary.SourceReportedCount),
 	})
 }
 
@@ -181,7 +192,7 @@ func summaryHasSourceFailure(summary collection.UnifiedLogSummary) bool {
 	return summary.PrepareError != "" || summary.StartError != "" || summary.ReadError != "" || summary.WaitError != ""
 }
 
-func handleItem(item collection.UnifiedLogItem, collectedAt time.Time, stats *streamStats, st *collection.Status) error {
+func handleItem(item collection.UnifiedLogItem, collectedAt, since time.Time, stats *streamStats, st *collection.Status) error {
 	stats.linesRead++
 	switch item.Kind() {
 	case collection.UnifiedLogItemMalformed:
@@ -189,16 +200,23 @@ func handleItem(item collection.UnifiedLogItem, collectedAt time.Time, stats *st
 	case collection.UnifiedLogItemTrailer:
 		return handleTrailer(item.Fields(), collectedAt, stats, st)
 	case collection.UnifiedLogItemEntry:
-		return handleEntry(item.Fields(), collectedAt, stats, st)
+		return handleEntry(item.Fields(), collectedAt, since, stats, st)
 	default:
 		return fmt.Errorf("unsupported shared Unified Log item kind %s", item.Kind())
 	}
 }
 
-func handleEntry(entry map[string]any, collectedAt time.Time, stats *streamStats, st *collection.Status) error {
+// handleEntry writes one log entry. It leaves out an entry whose timestamp is
+// before since, unless since is the zero time. An entry without a usable
+// timestamp is always written.
+func handleEntry(entry map[string]any, collectedAt, since time.Time, stats *streamStats, st *collection.Status) error {
 	eventTime, eventDesc, parsed := entryEventTime(entry, collectedAt)
 	if !parsed {
 		stats.timestampUnparsed++
+	}
+	if parsed && !since.IsZero() && eventTime.Before(since) {
+		stats.beforeWindow++
+		return nil
 	}
 	stats.entries++
 

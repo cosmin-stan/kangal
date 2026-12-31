@@ -259,6 +259,7 @@ type Snapshot struct {
 	collectionID string
 	startedAt    time.Time
 	hostname     string
+	since        time.Time
 }
 
 // NewSnapshot returns an immutable snapshot of one collection. startedAt is
@@ -269,6 +270,20 @@ func NewSnapshot(collectionID string, startedAt time.Time, hostname string) Snap
 		startedAt:    startedAt.UTC(),
 		hostname:     hostname,
 	}
+}
+
+// WithSince returns a copy of the snapshot whose time window starts at since,
+// normalized to UTC. The zero time means no window.
+func (s Snapshot) WithSince(since time.Time) Snapshot {
+	s.since = since.UTC()
+	return s
+}
+
+// Since returns the UTC start of the time window, or the zero time when the
+// collection has no window. Only the modules with large output apply it, and
+// each one records it with Status.SetWindow.
+func (s Snapshot) Since() time.Time {
+	return s.since
 }
 
 // CollectionID returns the identifier shared by every record in the collection.

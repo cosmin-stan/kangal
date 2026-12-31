@@ -4,7 +4,7 @@
 **Evidence type**: Multi-member gzip + binary Disk Log Stream (DLS)<br>
 **Default paths**: `/.fseventsd`, `/System/Volumes/Data/.fseventsd`, and `<local-volume-root>/.fseventsd`<br>
 **Source code**: `internal/modules/filesystem/fsevents.go`<br>
-**Last updated**: 2026-11-27
+**Last updated**: 2026-12-31
 
 !!! warning "Large output"
     `fsevents`, `unifiedlogs` and `filesystem_timeline` can write tens of GB.
@@ -23,11 +23,13 @@ FSEvents journals contain paths, event identifiers and change flags.[^1][^3] The
 
 Kangal reads journals from live, mounted local volumes. It emits events, source structure and diagnostics without reading the files named by events. Large journals can produce millions of records.
 
+With a [time window](../guide/modules-and-groups.md#collect-a-recent-period) (`--since`), Kangal reads only the journals with a modification or change time at or after the start. The modification time of a journal is the time of its last write, so an older journal has no events from the window. Kangal writes the selected journals whole, because FSEvents has no exact event time. These journals can contain events from before the window. Each other journal gets one `volume_store` record with its file metadata, and Kangal does not open it.
+
 ## Record kinds
 
 ### `volume_store`
 
-Metadata for a store, a companion entry, a store-open failure, or a failed source with known file metadata. `entry_kind` identifies the shape. A record whose evidence is missing or incomplete has `evidence_partial: true`.
+Metadata for a store, a companion entry, a store-open failure, or a failed source with known file metadata. Also the metadata of a journal that the time window leaves out. `entry_kind` identifies the shape. A record whose evidence is missing or incomplete has `evidence_partial: true`.
 
 ### `gzip_member`
 
@@ -65,7 +67,7 @@ This module adds:
 
 - Discovery: [`store_paths`](#datastore_paths), [`store_candidates_count`](#datastore_candidates_count), [`discovery_errors`](#datadiscovery_errors).
 - Stores: [`stores_found_count`](#datastores_found_count), [`stores_absent_excluded`](#datastores_absent_excluded), [`stores_deduplicated_excluded`](#datastores_deduplicated_excluded), [`store_errors`](#datastore_errors), [`store_entries_count`](#datastore_entries_count), [`store_unknown_entries_count`](#datastore_unknown_entries_count).
-- Journals: [`journals_found_count`](#datajournals_found_count), [`journals_opened_count`](#datajournals_opened_count), [`journal_errors`](#datajournal_errors), [`journal_changes_count`](#datajournal_changes_count).
+- Journals: [`journals_found_count`](#datajournals_found_count), [`journals_opened_count`](#datajournals_opened_count), [`journals_before_window_skipped`](#datajournals_before_window_skipped), [`journal_errors`](#datajournal_errors), [`journal_changes_count`](#datajournal_changes_count).
 - Parsed content: [`gzip_members_emitted`](#datagzip_members_emitted), [`pages_emitted`](#datapages_emitted), [`events_emitted`](#dataevents_emitted), [`malformed_emitted`](#datamalformed_emitted), [`malformed_truncated_skipped`](#datamalformed_truncated_skipped), [`unsupported_pages_emitted`](#dataunsupported_pages_emitted), [`uuid_unparsed_count`](#datauuid_unparsed_count), [`invalid_utf8_paths_count`](#datainvalid_utf8_paths_count), [`unknown_flag_emitted`](#dataunknown_flag_emitted), [`date_anchors_count`](#datadate_anchors_count).
 - Evidence limits: [`event_time_semantics`](#dataevent_time_semantics), [`actor_attribution`](#dataactor_attribution), [`global_order_guaranteed`](#dataglobal_order_guaranteed), [`note`](#datanote).
 
@@ -119,7 +121,7 @@ The affected evidence can be missing even when other stores supply events.
 
 **collection_status conditions**
 
-Its `event_time` is the module start time. Check `partial`, `source_errors`, `discovery_errors`, `store_errors`, `journal_errors`, `malformed_emitted`, `malformed_truncated_skipped`, and `unsupported_pages_emitted` before you interpret zero events. If `events_emitted` is zero and one of those counters is positive, the status includes `note`. Zero counters do not establish complete historical coverage.
+Its `event_time` is the module start time. Check `partial`, `source_errors`, `discovery_errors`, `store_errors`, `journal_errors`, `malformed_emitted`, `malformed_truncated_skipped`, and `unsupported_pages_emitted` before you interpret zero events. If `events_emitted` is zero and one of those counters is positive, the status includes `note`. Zero counters do not establish complete historical coverage. With a time window, also check `journals_before_window_skipped`. The journals in this count have no event records.
 
 ### `data.source_type`
 
@@ -153,7 +155,7 @@ The field appears on store entries, store summaries, gzip members, events, pages
 
 **Source:** Derived — store entry name
 
-For `volume_store` records, identifies `store_summary`, `store_open_error`, `source_error`, `fseventsd_uuid`, `no_log`, or `unrecognized_entry`. A `source_error` record keeps the file metadata of a failed store, UUID file, or journal; its `read_error` is `<stage>: <error text>`, and a `collection_error` record follows it.
+For `volume_store` records, identifies `store_summary`, `store_open_error`, `source_error`, `fseventsd_uuid`, `no_log`, `journal_before_window`, or `unrecognized_entry`. A `journal_before_window` record keeps the file metadata of a journal that the time window leaves out. A `source_error` record keeps the file metadata of a failed store, UUID file, or journal; its `read_error` is `<stage>: <error text>`, and a `collection_error` record follows it.
 
 ### `data.entries_seen`
 
@@ -191,12 +193,12 @@ Candidate text retained even when malformed. Check `valid` before using it as a 
 
 **Source:** `lstat(2)` / `fstatat(2)` / `fstat(2)` of the store, store entry or journal
 
-The [file metadata object](../output/record-schema.md#file-metadata-object) of the record's source file. On `volume_store` records it describes the store directory or the store entry; on `gzip_member`, `journal_page` and parser-diagnostic records it describes the journal. `fsevent` records do not have it: one journal holds thousands of events with the same journal facts, so Kangal writes them once, on the journal's `gzip_member` and `journal_page` records. A journal that Kangal rejected or could not read has no such records; its object is on its `volume_store` record (`entry_kind: source_error`). To see the journal facts of an event, match its `source_path` with those records. The event's `event_time` is the journal modification time. It is metadata of the collected store file, not of the historical file named in an FSEvent.
+The [file metadata object](../output/record-schema.md#file-metadata-object) of the record's source file. On `volume_store` records it describes the store directory or the store entry; on `gzip_member`, `journal_page` and parser-diagnostic records it describes the journal. `fsevent` records do not have it: one journal holds thousands of events with the same journal facts, so Kangal writes them once, on the journal's `gzip_member` and `journal_page` records. A journal that Kangal rejected or could not read has no such records; its object is on its `volume_store` record (`entry_kind: source_error`). A journal that the time window leaves out also has no such records; its object is on its `journal_before_window` record. To see the journal facts of an event, match its `source_path` with those records. The event's `event_time` is the journal modification time. It is metadata of the collected store file, not of the historical file named in an FSEvent.
 
 `source` tells which stat gave the values:
 
 - `fstat`: the opened store directory, `fseventsd-uuid` file or journal. For a journal, `logical_size` is the initial size of the fixed-size, read-only snapshot, and `modified_time` is the top-level `event_time` of every record from that journal.
-- `fstatat`: a store entry that Kangal does not open (`no_log`, an unrecognized entry, or a journal or UUID file rejected before the open). The stat does not follow a symbolic link.
+- `fstatat`: a store entry that Kangal does not open (`no_log`, an unrecognized entry, or a journal or UUID file rejected before the open). Also a journal that the time window leaves out. The stat does not follow a symbolic link.
 - `lstat`: a store path that Kangal could not open, or that is a symbolic link or not a directory.
 
 Anchor discovery and event emission are separate reads of the same journal snapshot. A concurrent same-size, same-mtime in-place rewrite could therefore produce mismatched anchor context; Kangal emits `journal_changed_during_read` when size, modification time, device, or inode changes between the reads. Kangal compares `device` and `inode` to reject source substitution and duplicate stores.
@@ -663,6 +665,12 @@ Counts regular files with a 16-hex-digit journal name.
 **Source:** Derived — journal admission and safe open
 
 Counts journals that Kangal opened after the identity check.
+
+### `data.journals_before_window_skipped`
+
+**Source:** Derived — journal file times and the time window
+
+Counts journals that the time window leaves out. The modification time and the change time of each one are before `window_start_time`. The change time also finds a journal whose modification time was set back, and Kangal reads that journal. Zero without a time window.
 
 ### `data.journal_errors`
 
