@@ -121,7 +121,7 @@ The affected evidence can be missing even when other stores supply events.
 
 **collection_status conditions**
 
-Its `event_time` is the module start time. Check `partial`, `source_errors`, `discovery_errors`, `store_errors`, `journal_errors`, `malformed_emitted`, `malformed_truncated_skipped`, and `unsupported_pages_emitted` before you interpret zero events. If `events_emitted` is zero and one of those counters is positive, the status includes `note`. Zero counters do not establish complete historical coverage. With a time window, also check `journals_before_window_skipped`. The journals in this count have no event records.
+Its `event_time` is the module start time. Check `partial`, `source_errors`, `discovery_errors`, `store_errors`, `journal_errors`, `malformed_emitted`, `malformed_truncated_skipped`, and `unsupported_pages_emitted` before you interpret zero events. If `events_emitted` is zero and one of those counters is positive, the status includes `note`. Zero counters do not establish complete historical coverage. With a time window, also check `journals_before_window_skipped`. The journals in this count have no event records. macOS writes journals to disk with a delay. Thus, a short time window can have zero events although files changed.
 
 ### `data.source_type`
 

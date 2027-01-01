@@ -163,3 +163,10 @@ complete. See [Status record](../output/status-record.md).
     the start with times from the clock of the host. If that clock was wrong,
     the window can leave out recent evidence. If you are not sure, do not use
     `--since`.
+
+!!! warning "A short time window can have no file events"
+    macOS writes FSEvents journals to disk with a delay. In one test, the
+    newest journal was 18 minutes old, and `--since 10m` gave no file events.
+    Thus, zero events do not show that no files changed. Set the start hours
+    or days before the period of interest. For the most recent minutes, use
+    `unifiedlogs` and `filesystem_timeline`.
